@@ -5,13 +5,13 @@ Batch deployment script for TeamViewer Host, packaged with the MSI and run by th
 ## What it does
 
 1. Stops with exit code 0 on 32-bit Windows. This deployment supports 64-bit only.
-2. Looks for `C:\Program Files\TeamViewer\TeamViewer.exe`.
-3. Logs the installed version and whether the `TeamViewer` service is running.
-4. If TeamViewer is installed, compares its version with the version inside the MSI. If the installed version is the same or newer, it logs that nothing needs doing and exits 0.
-5. Otherwise runs the MSI silently:
+2. Deletes `C:\bat\teamviewer.bat` if it exists, because that old script contains the assignment ID. A failed delete is logged as a warning and does not fail the deployment.
+3. Looks for `C:\Program Files\TeamViewer\TeamViewer.exe`.
+4. Logs the installed version, read from the registry, and whether the `TeamViewer` service is running.
+5. Runs the MSI silently:
    `msiexec /i TeamViewer_Host.msi /qn /norestart ADDLOCAL=ALL REMOVE=f.DesktopShortcut CUSTOMCONFIGID=...`
-   An older version is upgraded in place by the MSI. There is no uninstall step.
-6. Checks that `TeamViewer.exe` exists afterward and logs the new version.
+   The MSI decides what to do: it upgrades an older version in place, does nothing for the same version, and may refuse a newer one. There is no uninstall step and no version check in the script.
+6. Checks that `TeamViewer.exe` exists afterward and logs the new version from the registry.
 7. Waits up to about 2 minutes for the service to run.
 8. Assigns the device with `TeamViewer.exe assignment --id ... --device-alias=%COMPUTERNAME% --retries=5 --timeout=120`, but only on a new install (see below).
 
@@ -46,7 +46,7 @@ OCS reports a failure for any code other than 0, so the script returns only two 
 
 | Code | Meaning |
 |---|---|
-| `0` | Success, or nothing to do: same or newer version already installed, or 32-bit Windows (skipped). Also returned when the MSI reports a reboot is needed. |
+| `0` | Success, or 32-bit Windows (skipped). Also returned when the MSI reports a reboot is needed. |
 | `1` | Failure. The reason is in the log. |
 
 MSI results map like this:
@@ -85,7 +85,7 @@ These appear in `TeamViewer_Deploy.log` as `msiexec exit code: N`. They are stan
 | `1619` | Package could not be opened | MSI missing, damaged or blocked |
 | `1620` | Package is invalid | MSI corrupted during packaging or transfer |
 | `1625` | Blocked by system policy | A Group Policy or software restriction policy |
-| `1638` | Another version is already installed | Should be caught by the version check. If you see it, send the MSI log. |
+| `1638` | Another version is already installed | The MSI refused to install over the existing version. The script returns 1. |
 | `1641` | Success, restart initiated | Treated as success |
 | `3010` | Success, restart required | Treated as success |
 
@@ -99,22 +99,24 @@ These appear in `TeamViewer_Deploy.log` as `msiexec exit code: N`. They are stan
 | `ERROR: TeamViewer.exe not found after install` | The MSI reported success but the file is missing |
 | `ERROR: TeamViewer service did not start` | The service wasn't running after about 2 minutes |
 | `ERROR: Assignment failed with exit code N` | The assignment command returned non-zero. Check network access, the assignment ID and your TeamViewer account. |
-| `Same or newer version already installed...` | Nothing to do, exit 0 |
+| `Removed C:\bat\teamviewer.bat` | The old script was found and deleted |
+| `WARNING: could not remove C:\bat\teamviewer.bat` | The delete failed, for example because the file is in use. Remove it manually. |
 
 ## Known behaviors
 
 - **Assignment only on new installs.** If TeamViewer was already installed, assignment is skipped. A machine whose install worked but whose assignment failed stays unassigned on rerun. Run the script with `assign` to retry.
-- **Version check fallback.** The version check uses PowerShell, which Windows includes. If it fails, the script lets the MSI decide. A newer installed version may then return an MSI error, which OCS shows as a failure.
-- **Version comparison.** It compares major, minor and build numbers only.
+- **Version in the log.** Versions come from the `DisplayVersion` value of the `TeamViewer Host` entry in the 64-bit Uninstall registry key, so the script needs no PowerShell. The log shows `none` when no entry is found, for example on a clean machine or a Full Client install, which registers as `TeamViewer`.
+- **Same or newer version.** The script does not compare versions, so the MSI decides. The same version should change nothing and return 0. A newer installed version may be refused with an MSI error such as 1638, which the script returns as 1 and OCS shows as a failure. Test this on a machine with a newer version before rollout.
 - **Legacy installs.** There is no uninstall step. An older EXE-based TeamViewer or a Full Client install is not removed, and the MSI may fail or install alongside it. Check a few machines first if you have those.
-- **No timeouts.** The script waits for `msiexec` and the assignment command to finish. A hung installer would hold the OCS job.
-- **Remote sessions.** An upgrade closes TeamViewer, so any active session ends.
-- **Sensitive data.** The assignment ID is stored in the script in plain text. Limit who can read the package, and delete extracted copies after the rollout if you don't want them left on machines.
+- **No script-enforced timeouts.** The script waits for `msiexec` and the assignment command to finish and does not stop either one. The assignment command is passed `--retries=5 --timeout=120`, which are TeamViewer's own limits. Only the wait for the service to start is capped, at about 2 minutes. A hung installer would hold the OCS job.
+- **Remote sessions.** Only an upgrade affects TeamViewer, and it can end an active session. Runs that find the same or a newer version change nothing.
+- **Sensitive data.** The assignment ID is stored in the script in plain text. Limit who can read the package, and delete extracted copies after the rollout if you don't want them left on machines. The script removes `C:\bat\teamviewer.bat` when it finds it, but it does not remove any other copy of the ID. If that folder is empty afterward, the script leaves it in place.
 
 ## Testing
 
 1. Run on a clean 64-bit machine. Expect a new install, assignment and exit 0.
 2. Run on a machine with an older version. Expect an in-place upgrade, no assignment and exit 0.
-3. Run again on the same machine. Expect "Same or newer version already installed" and exit 0.
-4. Rename the MSI in a test package and confirm OCS reports a failure.
-5. Deploy through OCS to one machine while someone is logged on, to confirm nothing visible appears.
+3. Run again on the same machine. Expect the MSI to make no changes and the script to exit 0.
+4. If you can, run on a machine with a newer version than the package and note the exit code in the log.
+5. Rename the MSI in a test package and confirm OCS reports a failure.
+6. Deploy through OCS to one machine while someone is logged on, to confirm nothing visible appears.

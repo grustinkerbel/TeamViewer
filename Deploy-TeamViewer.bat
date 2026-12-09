@@ -3,7 +3,6 @@ setlocal EnableExtensions
 rem ----------------------------------------------------------------------
 rem Deploy-TeamViewer.bat - TeamViewer Host install/upgrade for OCS
 rem Exit codes: 0 = success or nothing to do, 1 = failure (details in log)
-rem             A same or newer version already installed counts as success.
 rem Usage:      Deploy-TeamViewer.bat [assign]
 rem             "assign" forces device assignment even if TeamViewer was
 rem             already installed.
@@ -22,6 +21,16 @@ call :log "----- Start on %COMPUTERNAME% -----"
 rem 64-bit Windows only. ProgramW6432 is not defined on 32-bit Windows.
 if not defined ProgramW6432 goto :err_32bit
 
+rem Remove the old script that contains the assignment ID, if it is still on disk.
+rem A failure to delete is logged as a warning and does not fail the deployment.
+set "OLDBAT=C:\bat\teamviewer.bat"
+if /i "%~f0"=="%OLDBAT%" goto :skipoldbat
+if not exist "%OLDBAT%" goto :skipoldbat
+call :log "Found %OLDBAT%, which contains the assignment ID. Removing it."
+del /f /q "%OLDBAT%"
+if exist "%OLDBAT%" (call :log "WARNING: could not remove %OLDBAT%") else (call :log "Removed %OLDBAT%")
+:skipoldbat
+
 set "TVEXE=%ProgramW6432%\TeamViewer\TeamViewer.exe"
 
 rem Use the 64-bit msiexec even if this script was started from 32-bit cmd
@@ -34,24 +43,10 @@ rem Detect existing install, report version and service state
 set "EXISTING=0"
 set "OLDVER=none"
 if exist "%TVEXE%" set "EXISTING=1"
-if "%EXISTING%"=="1" call :getver OLDVER
-call :log "Existing install: %EXISTING%  Version: %OLDVER%"
+call :getver OLDVER
+call :log "Existing install: %EXISTING%  Registry version: %OLDVER%"
 sc query TeamViewer | find "RUNNING" >nul && call :log "Service: running" || call :log "Service: not running or not installed"
 
-rem Skip when the same or a newer version is already installed.
-rem If the check fails for any reason, DECISION stays empty and the MSI decides.
-set "DECISION="
-set "INSTVER="
-set "PKGVER="
-if "%EXISTING%"=="0" goto :doinstall
-for /f "usebackq tokens=1-3" %%a in (`powershell -NoProfile -ExecutionPolicy Bypass -Command "$i=New-Object -ComObject WindowsInstaller.Installer; $d=$i.GetType().InvokeMember('OpenDatabase','InvokeMethod',$null,$i,@('%MSI%',0)); $w=$d.GetType().InvokeMember('OpenView','InvokeMethod',$null,$d,@('SELECT Value FROM Property WHERE Property=''ProductVersion''')); $w.GetType().InvokeMember('Execute','InvokeMethod',$null,$w,$null)|Out-Null; $r=$w.GetType().InvokeMember('Fetch','InvokeMethod',$null,$w,$null); $s=$r.GetType().InvokeMember('StringData','GetProperty',$null,$r,@(1)); $v=[version]$s; $m=[version]('{0}.{1}.{2}' -f $v.Major,$v.Minor,$v.Build); $f=(Get-Item '%TVEXE%').VersionInfo; $c=[version]('{0}.{1}.{2}' -f $f.FileMajorPart,$f.FileMinorPart,$f.FileBuildPart); $x=if($c -ge $m){'SKIP'}else{'GO'}; '{0} {1} {2}' -f $x,$c,$m"`) do call :setdec %%a %%b %%c
-if /i not "%DECISION%"=="SKIP" goto :doinstall
-call :log "Same or newer version already installed (installed %INSTVER%, packaged %PKGVER%). Nothing to do."
-if /i not "%~1"=="assign" goto :done
-set /a TRIES=0
-goto :waitsvc
-
-:doinstall
 rem Install or upgrade in place
 call :log "Installing TeamViewer Host"
 start "" /wait "%MSIEXEC%" /i "%MSI%" /qn /norestart ADDLOCAL=ALL REMOVE=f.DesktopShortcut CUSTOMCONFIGID=%CUSTOMCONFIGID% /l*v "%MSILOG%"
@@ -69,7 +64,7 @@ exit /b 1
 if not "%RC%"=="0" call :log "Install succeeded, reboot pending"
 if not exist "%TVEXE%" goto :err_exe
 call :getver NEWVER
-call :log "Version after install: %NEWVER%"
+call :log "Registry version after install: %NEWVER%"
 
 rem Wait up to 2 minutes for the service to run
 set /a TRIES=0
@@ -129,14 +124,13 @@ echo %date% %time%  %~1
 >>"%LOG%" echo %date% %time%  %~1
 exit /b 0
 
-:setdec
-set "DECISION=%~1"
-set "INSTVER=%~2"
-set "PKGVER=%~3"
-exit /b 0
-
 :getver
-rem Usage: call :getver VARNAME  (reads the file version of TeamViewer.exe)
-set "%~1=unknown"
-for /f "usebackq delims=" %%v in (`powershell -NoProfile -ExecutionPolicy Bypass -Command "(Get-Item '%TVEXE%').VersionInfo.FileVersion"`) do set "%~1=%%v"
+rem Usage: call :getver VARNAME
+rem Reads DisplayVersion of "TeamViewer Host" from the 64-bit Uninstall registry.
+rem Sets VARNAME to "none" if no entry is found.
+set "%~1=none"
+set "REGKEY="
+for /f "delims=" %%k in ('reg query "HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall" /s /f "TeamViewer Host" /d /e /reg:64 2^>nul ^| findstr /b /i "HKEY_"') do set "REGKEY=%%k"
+if not defined REGKEY exit /b 0
+for /f "tokens=2,*" %%a in ('reg query "%REGKEY%" /v DisplayVersion /reg:64 2^>nul ^| findstr /i "DisplayVersion"') do set "%~1=%%b"
 exit /b 0
