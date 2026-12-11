@@ -14,7 +14,7 @@ The MSI must be staged at that exact path before the script runs. Run the script
 Use this command in the deployment configuration that launches the PowerShell script:
 
 ```text
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File Deploy-TeamViewer.ps1
+powershell.exe -ExecutionPolicy Bypass -NoProfile -WindowStyle Hidden -File Deploy-TeamViewer.ps1
 ```
 
 The command assumes the deployed script is named `Deploy-TeamViewer.ps1`. Configure the deployment package using the options available in your OCS Rework console; this guide does not assume the legacy OCS 2.x menu workflow.
